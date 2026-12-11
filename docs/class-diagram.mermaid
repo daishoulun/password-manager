@@ -1,0 +1,173 @@
+classDiagram
+    direction LR
+
+    class VaultEntry {
+        +string id
+        +string siteName
+        +string domain
+        +string username
+        +string password
+        +string notes
+        +string createdAt
+        +string updatedAt
+    }
+
+    class EntrySummary {
+        +string id
+        +string siteName
+        +string domain
+        +string username
+        +string updatedAt
+    }
+
+    class VaultData {
+        +number schemaVersion
+        +VaultEntry[] entries
+    }
+
+    class KdfParams {
+        +string alg
+        +number iterations
+        +string salt
+        +number keyLength
+    }
+
+    class EncryptedPayload {
+        +number v
+        +string alg
+        +string iv
+        +string authTag
+        +string ct
+    }
+
+    class VaultMeta {
+        +number schemaVersion
+        +KdfParams kdf
+        +string createdAt
+        +string updatedAt
+    }
+
+    class Settings {
+        +number autoLockMinutes
+        +string domainMatch
+        +boolean autoFillEnabled
+        +number clipboardClearSeconds
+        +string theme
+    }
+
+    class BackupFile {
+        +string format
+        +number version
+        +KdfParams kdf
+        +EncryptedPayload payload
+        +string exportedAt
+    }
+
+    class CryptoService {
+        <<module>>
+        +generateSalt() string
+        +deriveKey(password, kdfParams) Promise~CryptoKey~
+        +encrypt(plainText, key) Promise~EncryptedPayload~
+        +decrypt(payload, key) Promise~string~
+        +randomBytes(len) Uint8Array
+    }
+
+    class VaultManager {
+        -CryptoKey sessionKey
+        -VaultData cache
+        -VaultMeta meta
+        -Settings settings
+        +isInitialized() Promise~boolean~
+        +isUnlocked() boolean
+        +setupMasterPassword(password) Promise~void~
+        +unlock(password) Promise~void~
+        +lock() void
+        +listSummaries() EntrySummary[]
+        +getEntry(id) VaultEntry
+        +createEntry(input) VaultEntry
+        +updateEntry(id, patch) VaultEntry
+        +deleteEntry(id) void
+        +changeMasterPassword(oldPwd, newPwd) Promise~void~
+        +exportBackup() Promise~BackupFile~
+        +importBackup(file, password) Promise~void~
+        +getSettings() Settings
+        +updateSettings(patch) Settings
+        -persist() Promise~void~
+        -assertUnlocked() void
+    }
+
+    class BrowserAPI {
+        <<module>>
+        +storageGet(key) Promise~any~
+        +storageSet(obj) Promise~void~
+        +sendMessage(msg) Promise~any~
+        +onMessage(handler) void
+        +alarmsCreate(name, opts) Promise~void~
+        +alarmsOnAlarm(handler) void
+        +getURL(path) string
+        +getManifest() any
+        +getPlatform() string
+    }
+
+    class DomainMatcher {
+        <<module>>
+        +normalizeHost(input) string
+        +registrableDomain(host) string
+        +matches(entryDomain, url, mode) boolean
+    }
+
+    class PasswordGenerator {
+        <<module>>
+        +generate(opts) string
+        +entropyBits(password, opts) number
+        +strength(password) string
+    }
+
+    class VaultMessage {
+        +string type
+        +any payload
+        +string requestId
+    }
+
+    class MessageResponse {
+        +boolean ok
+        +any data
+        +string errorCode
+    }
+
+    class BackgroundController {
+        -VaultManager vault
+        -number lockAlarmName
+        +onMessage(msg, sender) Promise~MessageResponse~
+        +resetAutoLock() void
+        +scheduleAutoLock() void
+        +handleMatchRequest(url) Promise~EntrySummary[]~
+    }
+
+    class ContentController {
+        -HTMLInputElement[] inputs
+        +detectForms() void
+        +injectTrigger(input) void
+        +openOverlay(anchor, matches) void
+        +fill(usernameInput, passwordInput, entry) void
+        +autoFillIfSingle(url) void
+    }
+
+    VaultData "1" *-- "0..*" VaultEntry
+    VaultData "1" ..> "0..*" EntrySummary : projects
+    VaultMeta "1" --> "1" KdfParams
+    BackupFile "1" --> "1" KdfParams
+    BackupFile "1" --> "1" EncryptedPayload
+    VaultManager --> CryptoService : uses
+    VaultManager --> BrowserAPI : persists via
+    VaultManager "1" o-- "1" VaultData : caches in memory
+    VaultManager "1" o-- "1" VaultMeta : holds
+    VaultManager "1" o-- "1" Settings : holds
+    BackgroundController --> VaultManager : owns
+    BackgroundController --> DomainMatcher : uses
+    BackgroundController --> BrowserAPI : message bus
+    BackgroundController ..> VaultMessage : consumes
+    BackgroundController ..> MessageResponse : returns
+    ContentController --> BrowserAPI : messages
+    ContentController ..> VaultMessage : sends
+    CryptoService ..> EncryptedPayload : produces

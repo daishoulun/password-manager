@@ -1,0 +1,127 @@
+%% ===== 流程一：首次设置主密码并落盘 =====
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant UI as Popup UnlockView
+    participant H as useVault Hook
+    participant B as BrowserAPI 消息
+    participant BG as BackgroundController
+    participant VM as VaultManager
+    participant CR as CryptoService
+    participant ST as storage.local
+
+    U->>UI: 输入主密码两次 点击创建
+    UI->>UI: 校验长度≥8 两次一致 强度提示
+    UI->>H: setupMasterPassword(password)
+    H->>B: sendMessage SETUP_MASTER_PASSWORD
+    B->>BG: onMessage
+    BG->>VM: isInitialized()
+    VM->>ST: get pv.meta
+    ST-->>VM: undefined
+    VM-->>BG: false
+    BG->>VM: setupMasterPassword(password)
+    VM->>CR: generateSalt 16字节
+    CR-->>VM: salt base64
+    VM->>CR: deriveKey password PBKDF2-SHA256 600k salt
+    CR-->>VM: CryptoKey AES-256-GCM 仅内存
+    VM->>VM: 构造 VaultData entries 为空
+    VM->>CR: encrypt JSON VaultData key
+    CR-->>VM: EncryptedPayload v1 iv authTag ct
+    VM->>ST: set pv.meta 和 pv.data
+    ST-->>VM: ok
+    VM->>VM: sessionKey=key cache=VaultData 写入内存
+    BG->>BG: resetAutoLock 启动5分钟计时
+    BG-->>B: ok true
+    B-->>H: ok true
+    H-->>UI: 标记 unlocked 切换列表页
+    UI-->>U: 显示空列表 创建成功提示
+
+%% ===== 流程二：解锁并查看凭据 =====
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant UI as Popup UnlockView
+    participant H as useVault Hook
+    participant B as BrowserAPI 消息
+    participant BG as BackgroundController
+    participant VM as VaultManager
+    participant CR as CryptoService
+    participant ST as storage.local
+
+    U->>UI: 打开popup 输入主密码 点击解锁
+    UI->>H: unlock(password)
+    H->>B: sendMessage UNLOCK
+    B->>BG: onMessage
+    BG->>VM: unlock(password)
+    VM->>ST: get pv.meta 和 pv.data
+    ST-->>VM: meta kdf salt 与 payload
+    VM->>CR: deriveKey password meta.kdf
+    CR-->>VM: CryptoKey
+    VM->>CR: decrypt payload key
+    alt 认证失败 密码错误
+        CR-->>VM: OperationError
+        VM-->>BG: error INVALID_PASSWORD
+        BG-->>B: ok false errorCode INVALID_PASSWORD
+        B-->>UI: 显示主密码错误
+    else 解密成功
+        CR-->>VM: VaultData 明文仅内存
+        VM->>VM: sessionKey=key cache=VaultData
+        BG->>BG: scheduleAutoLock 默认5分钟
+        BG-->>B: ok true
+        B-->>UI: 切换列表页
+        UI->>H: listEntries
+        H->>B: sendMessage LIST_ENTRIES
+        B->>BG: onMessage
+        BG->>VM: listSummaries
+        VM-->>BG: EntrySummary数组 不含密码
+        BG-->>UI: entries
+        UI-->>U: 展示站点名 域名 用户名 密码默认隐藏
+    end
+
+%% ===== 流程三：网页端域名匹配与填充（默认一键 / 可选自动） =====
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant PG as 网页登录表单
+    participant CS as ContentController
+    participant B as BrowserAPI 消息
+    participant BG as BackgroundController
+    participant VM as VaultManager
+    participant DM as DomainMatcher
+    participant OV as 填充浮层 ShadowDOM
+
+    PG->>CS: 页面加载或表单结构变化
+    CS->>CS: detectForms 定位用户名框与密码框
+    CS->>B: sendMessage VAULT_STATUS
+    B->>BG: onMessage
+    BG-->>CS: initialized true unlocked true或false
+    alt 未解锁或未初始化
+        CS->>OV: 渲染提示 请先解锁保险箱
+        OV-->>U: 点击提示 打开popup解锁
+    else 已解锁
+        CS->>B: sendMessage MATCH_ENTRIES url
+        B->>BG: onMessage
+        BG->>VM: listSummaries
+        VM-->>BG: 条目摘要数组
+        loop 每条条目
+            BG->>DM: matches entry.domain url settings.domainMatch
+            DM-->>BG: true或false
+        end
+        BG-->>CS: 匹配候选 EntrySummary数组
+        opt autoFillEnabled 且候选恰好1条
+            CS->>B: sendMessage GET_ENTRY id
+            B->>BG: onMessage
+            BG->>VM: getEntry id
+            BG-->>CS: VaultEntry 含密码
+            CS->>PG: 原生setter赋值 派发input和change事件
+        else 默认一键点击填充
+            CS->>OV: 密码框旁注入锁图标 展示候选浮层
+            U->>OV: 点击某条 填充
+            OV->>B: sendMessage GET_ENTRY id
+            B->>BG: onMessage
+            BG->>VM: getEntry id
+            BG-->>CS: VaultEntry 含密码
+            CS->>PG: 填充username和password 派发input和change
+            PG-->>U: 表单已填充 用户点击登录
+        end
+    end

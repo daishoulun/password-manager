@@ -1,0 +1,35 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --pv-primary: #1565c0;
+  --pv-accent: #2e7d32;
+  --pv-danger: #c62828;
+  --pv-surface: #ffffff;
+  color-scheme: light;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 360px;
+  min-height: 120px;
+  background: var(--pv-surface);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+#root {
+  width: 100%;
+}
+
+.pv-scroll-list {
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.pv-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
