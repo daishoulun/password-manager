@@ -1,23 +1,22 @@
-import { createRoot } from 'react-dom/client';
 import CssBaseline from '@mui/material/CssBaseline';
 import { ThemeProvider } from '@mui/material/styles';
-import { BrowserAPI } from '@/core/browser';
-import { KEEP_ALIVE_PORT } from '@/core/constants';
+import { installGlobalErrorFallback, mountApp } from '../bootstrap';
+import { useKeepAlive } from '../hooks/useKeepAlive';
 import { PopupApp } from '../PopupApp';
 import { theme } from '../theme';
 import '../index.css';
 
-// popup 打开期间保持长连接，避免 MV3 Service Worker 过早被回收；关闭时自动断开。
-BrowserAPI.connect(KEEP_ALIVE_PORT);
+installGlobalErrorFallback('popup');
 
-const container = document.getElementById('root');
-if (!container) {
-  throw new Error('找不到 popup 挂载点。');
+/** 保活连接放在 React effect 中：渲染先于连接，连接失败也不会阻断界面。 */
+function PopupRoot(): JSX.Element {
+  useKeepAlive();
+  return (
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <PopupApp />
+    </ThemeProvider>
+  );
 }
 
-createRoot(container).render(
-  <ThemeProvider theme={theme}>
-    <CssBaseline />
-    <PopupApp />
-  </ThemeProvider>,
-);
+mountApp('root', 'popup', <PopupRoot />);

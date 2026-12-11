@@ -70,6 +70,9 @@ export default defineConfig(({ mode }) => {
   const target: TargetBrowser = mode === 'firefox' ? 'firefox' : 'chrome';
 
   return {
+    // 扩展页面使用相对路径，避免以 "/" 开头的资源 URL 在 chrome-extension /
+    // moz-extension 场景下因根路径解析差异导致脚本加载失败。
+    base: './',
     plugins: [react(), auxiliaryBuildPlugin(target)],
     resolve: {
       alias: { '@': resolve(rootDir, 'src') },

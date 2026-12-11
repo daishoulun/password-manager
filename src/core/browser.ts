@@ -96,17 +96,38 @@ function detectAdapter(): BrowserAdapter | null {
 }
 
 let adapter: BrowserAdapter | null = detectAdapter();
+let adapterOverridden = false;
 
 /** 安装宿主适配层；测试环境通过它在无扩展容器时注入内存实现。 */
 export function setBrowserAdapter(next: BrowserAdapter | null): void {
   adapter = next;
+  adapterOverridden = true;
+}
+
+/**
+ * 延迟解析适配器：模块首次求值时宿主 API 可能尚未就绪（例如扩展页面早期脚本执行）。
+ * 显式注入过适配层（包括注入 null）的测试环境不受影响。
+ */
+function resolveAdapter(): BrowserAdapter | null {
+  if (adapter) {
+    return adapter;
+  }
+  if (adapterOverridden) {
+    return null;
+  }
+  const detected = detectAdapter();
+  if (detected) {
+    adapter = detected;
+  }
+  return detected;
 }
 
 function requireAdapter(): BrowserAdapter {
-  if (!adapter) {
+  const current = resolveAdapter();
+  if (!current) {
     throw new Error('当前环境未提供浏览器扩展 API。');
   }
-  return adapter;
+  return current;
 }
 
 function lastHostError(): Error | null {
@@ -204,8 +225,20 @@ export const BrowserAPI = {
     requireAdapter().runtime.onConnect?.addListener(handler);
   },
 
+  /**
+   * 可选的长连接：宿主不支持、端口被拒绝或扩展重载时一律降级为 null。
+   * 该方法绝不能抛错——它曾在 popup 模块顶层调用并导致整页白屏。
+   */
   connect(name: string): PortLike | null {
-    return requireAdapter().runtime.connect?.(name) ?? null;
+    const current = resolveAdapter();
+    if (!current?.runtime.connect) {
+      return null;
+    }
+    try {
+      return current.runtime.connect(name) ?? null;
+    } catch {
+      return null;
+    }
   },
 
   alarmsCreate(name: string, info: Record<string, unknown>): Promise<void> {

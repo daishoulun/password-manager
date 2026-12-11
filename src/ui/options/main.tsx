@@ -1,16 +1,15 @@
-import { createRoot } from 'react-dom/client';
 import CssBaseline from '@mui/material/CssBaseline';
 import { ThemeProvider } from '@mui/material/styles';
+import { installGlobalErrorFallback, mountApp } from '../bootstrap';
 import { OptionsApp } from '../OptionsApp';
 import { theme } from '../theme';
 import '../index.css';
 
-const container = document.getElementById('root');
-if (!container) {
-  throw new Error('找不到设置页挂载点。');
-}
+installGlobalErrorFallback('设置页');
 
-createRoot(container).render(
+mountApp(
+  'root',
+  '设置页',
   <ThemeProvider theme={theme}>
     <CssBaseline />
     <OptionsApp />
