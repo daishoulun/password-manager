@@ -105,3 +105,82 @@ export const OVERLAY_CSS = `
   border-radius: 6px;
 }
 `;
+
+/** 保存提示浮层专用样式：复用 .pv-panel 的视觉 token，追加式定义，不改动 OVERLAY_CSS。 */
+export const SAVE_PROMPT_CSS = `
+.pv-save-panel {
+  width: 280px;
+  padding: 10px;
+}
+
+.pv-save-heading {
+  display: block;
+  margin: 2px 4px 8px;
+  font-weight: 600;
+  font-size: 12px;
+  color: #5b6776;
+}
+
+.pv-save-row {
+  display: block;
+  margin: 3px 4px;
+  font-size: 12px;
+  color: #1b2430;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-save-mask {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 1px;
+  color: #1565c0;
+}
+
+.pv-save-note {
+  display: block;
+  margin: 4px 4px 2px;
+  font-size: 11px;
+  color: #2e7d32;
+}
+
+.pv-save-actions {
+  display: flex;
+  gap: 8px;
+  margin: 10px 4px 2px;
+}
+
+.pv-save-action {
+  flex: 1;
+  padding: 7px 8px;
+  border: 1px solid #1565c0;
+  border-radius: 6px;
+  background: #1565c0;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pv-save-action:focus {
+  outline: 2px solid #90caf9;
+}
+
+.pv-save-ignore {
+  flex: 1;
+  padding: 7px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #f5f8fc;
+  color: #5b6776;
+  font: inherit;
+  cursor: pointer;
+}
+
+.pv-save-ignore:focus {
+  outline: 2px solid #cbd5e1;
+}
+`;

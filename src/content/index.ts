@@ -1,7 +1,16 @@
 import { MESSAGE_TYPES } from '@/core/constants';
+import { normalizeHost, registrableDomain } from '@/core/domain';
 import { requestVault } from '@/core/messages';
 import type { EntrySummary, Settings, VaultEntry, VaultStatus } from '@/core/types';
-import { FillOverlay } from './overlay';
+import { FillOverlay, SaveOverlay } from './overlay';
+import {
+  extractSaveCandidate,
+  fingerprintPassword,
+  LAST_FILLED_TTL_MS,
+  matchesRecentFill,
+  type LastFilledRecord,
+} from './save-fields';
+import { SavePromptController } from './save-prompt';
 
 type MessageType = typeof MESSAGE_TYPES[keyof typeof MESSAGE_TYPES];
 
@@ -44,6 +53,13 @@ export class ContentController {
   private observer: MutationObserver | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private settings: Settings = { ...DEFAULT_SETTINGS };
+  private readonly savePrompt = new SavePromptController({
+    request: <T>(type: MessageType, payload?: unknown): Promise<T | null> => this.request<T>(type, payload),
+    createOverlay: (anchor) => new SaveOverlay(anchor),
+    onBeforeFillOverlay: () => this.hideAllFillOverlays(),
+  });
+  private lastFilled: LastFilledRecord | null = null;
+  private fillSuppressTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** 定位页面上的密码框及其相邻用户名框。 */
   detectForms(): void {
@@ -99,6 +115,7 @@ export class ContentController {
     passwordInput: HTMLInputElement,
     usernameInput: HTMLInputElement | null,
   ): Promise<void> {
+    this.savePrompt.dismiss();
     const overlay = new FillOverlay(passwordInput);
     this.overlays.push(overlay);
 
@@ -165,12 +182,23 @@ export class ContentController {
       setNativeValue(usernameInput, entry.username);
     }
     setNativeValue(passwordInput, entry.password);
+    this.lastFilled = {
+      domain: registrableDomain(normalizeHost(window.location.href, true)) || normalizeHost(window.location.href, true),
+      username: entry.username,
+      fingerprint: fingerprintPassword(entry.password),
+      at: Date.now(),
+    };
+    if (this.fillSuppressTimer !== null) {
+      clearTimeout(this.fillSuppressTimer);
+    }
+    this.fillSuppressTimer = setTimeout(() => this.clearLastFilled(), LAST_FILLED_TTL_MS);
     passwordInput.focus();
     passwordInput.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
   }
 
   /** 打开浮层（供外部显式调用）。 */
   openOverlay(anchor: HTMLInputElement, matches: EntrySummary[]): void {
+    this.savePrompt.dismiss();
     const overlay = new FillOverlay(anchor);
     this.overlays.push(overlay);
     overlay.showCandidates(matches, (entry) => {
@@ -178,8 +206,14 @@ export class ContentController {
     });
   }
 
-  /** 启动内容脚本：立即检测一次，并监听 DOM 变化。 */
+  /** 启动内容脚本：捕获提交事件、立即检测一次，并监听 DOM 变化。 */
   start(): void {
+    // 捕获阶段监听：先于页面自身提交处理器，preventDefault 不影响事件派发（D1）。
+    document.addEventListener('submit', (event) => this.handleSubmit(event), true);
+    window.addEventListener('pagehide', () => {
+      this.savePrompt.dismiss();
+      this.clearLastFilled();
+    });
     this.detectForms();
     this.observer = new MutationObserver((records) => {
       const onlyOwnNodes = records.every((record) =>
@@ -199,6 +233,54 @@ export class ContentController {
     window.addEventListener('pageshow', () => this.detectForms());
     window.addEventListener('resize', () => this.overlays.forEach((overlay) => overlay.updatePosition()));
     window.addEventListener('scroll', () => this.overlays.forEach((overlay) => overlay.updatePosition()), true);
+  }
+
+  /** 捕获阶段处理表单提交：提取候选、抑制误报、隐藏填充浮层后交给编排层。 */
+  private handleSubmit(event: Event): void {
+    const target = event.target;
+    const form = target instanceof HTMLFormElement
+      ? target
+      : target instanceof Element
+        ? target.closest('form')
+        : null;
+    if (!(form instanceof HTMLFormElement)) {
+      return;
+    }
+    const submitter = (event as SubmitEvent).submitter;
+    const candidate = extractSaveCandidate(
+      form,
+      submitter instanceof HTMLElement ? submitter : null,
+      { href: window.location.href, title: document.title },
+    );
+    if (!candidate) {
+      return;
+    }
+    // 抑制检查在任何 IPC 之前完成（B5 / Q2）。
+    if (matchesRecentFill(this.lastFilled, candidate, Date.now())) {
+      this.clearLastFilled();
+      return;
+    }
+    if (this.savePrompt.isIgnored(candidate.registrable, candidate.username)) {
+      return;
+    }
+    this.hideAllFillOverlays();
+    void this.savePrompt.handleSubmit(candidate);
+  }
+
+  /** 只隐藏填充浮层的面板，不 destroy，避免破坏 detectForms 的 WeakSet 状态（B7）。 */
+  private hideAllFillOverlays(): void {
+    for (const overlay of this.overlays) {
+      overlay.hide();
+    }
+  }
+
+  /** 清除填充误报抑制记录与定时器。 */
+  private clearLastFilled(): void {
+    this.lastFilled = null;
+    if (this.fillSuppressTimer !== null) {
+      clearTimeout(this.fillSuppressTimer);
+      this.fillSuppressTimer = null;
+    }
   }
 
   private async request<T>(type: MessageType, payload?: unknown): Promise<T | null> {
