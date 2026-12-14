@@ -5,10 +5,12 @@ import type { EntrySummary, Settings, VaultEntry, VaultStatus } from '@/core/typ
 import { FillOverlay, SaveOverlay } from './overlay';
 import {
   extractSaveCandidate,
+  extractSaveCandidateFromScope,
   fingerprintPassword,
   LAST_FILLED_TTL_MS,
   matchesRecentFill,
   type LastFilledRecord,
+  type SaveCandidate,
 } from './save-fields';
 import { SavePromptController } from './save-prompt';
 
@@ -16,6 +18,15 @@ type MessageType = typeof MESSAGE_TYPES[keyof typeof MESSAGE_TYPES];
 
 const processedPasswordInputs = new WeakSet<HTMLInputElement>();
 const autoFilledInputs = new WeakSet<HTMLInputElement>();
+/** 登录动作特征：中英文登录按钮文案 / id / name / class。 */
+const LOGIN_ACTION_PATTERN = /log[\s-]*in|sign[\s-]*in|登录|登[\s-]*入|登[\s-]*录/i;
+/** 非登录动作：注册、改密、找回优先排除，防止登录样式按钮误触发。 */
+const NON_LOGIN_ACTION_PATTERN =
+  /sign[\s-]*up|register|注册|new[\s-]*password|change[\s-]*password|reset[\s-]*password|forgot|找回/i;
+/** 同一登录动作去重窗口：click 与其派生的 submit 位于同一任务，短窗口足够。 */
+const LOGIN_ACTION_DEDUP_MS = 300;
+/** 无 form 时向上查找登录容器的最大层级。 */
+const LOGIN_SCOPE_MAX_DEPTH = 8;
 const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 5,
   domainMatch: 'exact',
@@ -62,6 +73,9 @@ export class ContentController {
   private fillSuppressTimer: ReturnType<typeof setTimeout> | null = null;
   /** 一个 content 实例只查询一次待保存项，避免 pageshow/MutationObserver 重复提示。 */
   private queriedPending = false;
+  /** 最近一次登录动作的凭据键；与 savePrompt.busy 双重门控 click + submit。 */
+  private loginActionKey = '';
+  private loginActionTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** 定位页面上的密码框及其相邻用户名框。 */
   detectForms(): void {
@@ -217,15 +231,19 @@ export class ContentController {
     });
   }
 
-  /** 启动内容脚本：捕获提交事件、立即检测一次，并监听 DOM 变化。 */
+  /** 启动内容脚本：捕获登录点击与提交事件、立即检测一次，并监听 DOM 变化。 */
   start(): void {
+    // REQ-S10：JS/AJAX 登录不触发 submit，捕获阶段补充 click 兜底。
+    document.addEventListener('click', (event) => this.handleClick(event), true);
     // 捕获阶段监听：先于页面自身提交处理器，preventDefault 不影响事件派发（D1）。
     document.addEventListener('submit', (event) => this.handleSubmit(event), true);
+    this.clearLoginAction();
     window.addEventListener('pagehide', () => {
       // 只让在途异步与浮层失效；绝不 DECIDE、绝不删除 background 中的 pending，
       // 否则整页跳转后新页面就无法恢复未确认的保存提示（本 Bug 的修复点）。
       this.savePrompt.dismiss();
       this.clearLastFilled();
+      this.clearLoginAction();
     });
     this.detectForms();
     void this.queryPending();
@@ -249,6 +267,128 @@ export class ContentController {
     window.addEventListener('scroll', () => this.overlays.forEach((overlay) => overlay.updatePosition()), true);
   }
 
+  /**
+   * 识别登录类按钮：submit 按钮、带登录文案/标识的 button 或 role=button。
+   * 插件浮层内的按钮一律排除，避免保存提示自身被当作登录动作。
+   */
+  private asLoginButton(target: EventTarget | null): HTMLElement | null {
+    if (!(target instanceof Element)) {
+      return null;
+    }
+    const button = target.closest<HTMLElement>(
+      'button, input[type="submit"], input[type="image"], [role="button"]',
+    );
+    if (!button || button.closest('[data-pv-overlay]')) {
+      return null;
+    }
+    const tag = button.tagName.toLowerCase();
+    const isSubmit =
+      tag === 'input'
+        ? ['submit', 'image'].includes((button as HTMLInputElement).type)
+        : (button as HTMLButtonElement).type === 'submit';
+    const identity = [
+      button.textContent ?? '',
+      button.getAttribute('aria-label') ?? '',
+      button.getAttribute('value') ?? '',
+      button.getAttribute('title') ?? '',
+      button.id,
+      button.getAttribute('name') ?? '',
+      button.getAttribute('class') ?? '',
+    ].join(' ');
+    if (NON_LOGIN_ACTION_PATTERN.test(identity)) {
+      return null;
+    }
+    if (!isSubmit && !LOGIN_ACTION_PATTERN.test(identity)) {
+      return null;
+    }
+    return button;
+  }
+
+  /** 无 form 的 JS 登录页：从按钮向上找最小密码框容器作为字段提取作用域。 */
+  private resolveLoginScope(button: HTMLElement): Element | null {
+    const form = button.closest('form');
+    const formHasPassword =
+      form !== null &&
+      Array.from(form.querySelectorAll<HTMLInputElement>('input[type="password"]')).some((input) =>
+        isVisible(input),
+      );
+    if (form && formHasPassword) {
+      return form;
+    }
+    let node: HTMLElement | null = button.parentElement;
+    let depth = 0;
+    while (node instanceof HTMLElement && depth < LOGIN_SCOPE_MAX_DEPTH) {
+      const hasPassword = Array.from(
+        node.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+      ).some((input) => isVisible(input));
+      if (hasPassword) {
+        return node;
+      }
+      if (node === document.body) {
+        break;
+      }
+      node = node.parentElement;
+      depth += 1;
+    }
+    return null;
+  }
+
+  /** click 兜底：识别登录按钮 → 定位作用域 → 复用统一暂存链。 */
+  private handleClick(event: Event): void {
+    const button = this.asLoginButton(event.target);
+    if (!button) {
+      return;
+    }
+    const scope = this.resolveLoginScope(button);
+    if (!scope) {
+      return;
+    }
+    const candidate = extractSaveCandidateFromScope(scope, button, {
+      href: window.location.href,
+      title: document.title,
+    });
+    if (!candidate) {
+      return;
+    }
+    this.tryStageCandidate(candidate);
+  }
+
+  /**
+   * click 与 submit 的统一入口：先按凭据键做同动作去重（含被 B5 抑制的动作），
+   * 再做填充误报与忽略检查，最后才隐藏填充浮层并进入编排层。
+   */
+  private tryStageCandidate(candidate: SaveCandidate): void {
+    const key = `${candidate.registrable}::${candidate.username.trim().toLowerCase()}::${fingerprintPassword(candidate.password)}`;
+    if (this.loginActionKey === key) {
+      return;
+    }
+    this.loginActionKey = key;
+    if (this.loginActionTimer !== null) {
+      clearTimeout(this.loginActionTimer);
+    }
+    this.loginActionTimer = setTimeout(() => this.clearLoginAction(), LOGIN_ACTION_DEDUP_MS);
+
+    // 抑制检查在任何 IPC 之前完成（B5 / Q2）。
+    if (matchesRecentFill(this.lastFilled, candidate, Date.now())) {
+      this.clearLastFilled();
+      return;
+    }
+    if (this.savePrompt.isIgnored(candidate.registrable, candidate.username)) {
+      return;
+    }
+    this.hideAllFillOverlays();
+    void this.savePrompt.stageAndPrompt(candidate);
+  }
+
+  /** 清除同一登录动作的去重标记。 */
+  private clearLoginAction(): void {
+    this.loginActionKey = '';
+    if (this.loginActionTimer !== null) {
+      clearTimeout(this.loginActionTimer);
+      this.loginActionTimer = null;
+    }
+  }
+
   /** 捕获阶段处理表单提交：提取候选、抑制误报、隐藏填充浮层后交给编排层。 */
   private handleSubmit(event: Event): void {
     const target = event.target;
@@ -269,16 +409,7 @@ export class ContentController {
     if (!candidate) {
       return;
     }
-    // 抑制检查在任何 IPC 之前完成（B5 / Q2）。
-    if (matchesRecentFill(this.lastFilled, candidate, Date.now())) {
-      this.clearLastFilled();
-      return;
-    }
-    if (this.savePrompt.isIgnored(candidate.registrable, candidate.username)) {
-      return;
-    }
-    this.hideAllFillOverlays();
-    void this.savePrompt.stageAndPrompt(candidate);
+    this.tryStageCandidate(candidate);
   }
 
   /**

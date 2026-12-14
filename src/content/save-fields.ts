@@ -21,11 +21,15 @@ const SUSPICIOUS_FIELD_PATTERN =
 const SKIP_AUTOCOMPLETE_TOKEN = /^(new-password|signup|sign-?up|register|registration)$/i;
 /** 用户名框启发式；沿用既有 findUsernameInput 的判定口径。 */
 const USERNAME_IDENTITY_PATTERN = /user|login|email|account|username/i;
+/** 验证码/OTP 框特征：此类文本框绝不参与用户名框候选（含验证码的登录页）。 */
+const VERIFICATION_CODE_PATTERN =
+  /(verification[\s_-]*code|verify[\s_-]*code|validation[\s_-]*code|captcha|\botp\b|one[\s_-]*time|验证码|校验码)/i;
 const TEXTUAL_INPUT_TYPES = ['text', 'email', 'tel', 'username', ''];
 
 /** 提交候选：含明文密码，只在内容脚本内存中流转，绝不传入浮层。 */
 export interface SaveCandidate {
-  form: HTMLFormElement;
+  /** 字段提取作用域：标准表单为 <form>，无 form 的 JS 登录页为按钮容器。 */
+  form: Element;
   passwordInput: HTMLInputElement;
   usernameInput: HTMLInputElement | null;
   username: string;
@@ -72,15 +76,29 @@ export function isTextualInputLike(input: HTMLInputElement): boolean {
   return TEXTUAL_INPUT_TYPES.includes(input.type);
 }
 
+/** 验证码框判定：autocomplete/name/id/placeholder 任一命中即排除。 */
+function isVerificationCodeInput(input: HTMLInputElement): boolean {
+  const identity = [
+    input.getAttribute('autocomplete') ?? '',
+    input.name,
+    input.id,
+    input.getAttribute('placeholder') ?? '',
+  ].join(' ');
+  return VERIFICATION_CODE_PATTERN.test(identity);
+}
+
 /**
  * 在限定作用域的输入框集合中定位用户名框。
  * 优先 autocomplete/name/id/placeholder 启发式，其次取密码框之前最多 5 个位置内的文本框。
+ * 验证码/OTP 文本框一律排除，避免紧邻密码框时被误当成用户名。
  */
 function findUsernameLike(
   inputs: HTMLInputElement[],
   passwordInput: HTMLInputElement,
 ): HTMLInputElement | null {
-  const candidates = inputs.filter(isTextualInputLike);
+  const candidates = inputs.filter(
+    (input) => isTextualInputLike(input) && !isVerificationCodeInput(input),
+  );
   const preferred = candidates.filter((input) => {
     const identity = [
       input.getAttribute('autocomplete') ?? '',
@@ -96,7 +114,7 @@ function findUsernameLike(
   const passwordIndex = inputs.indexOf(passwordInput);
   for (let index = passwordIndex - 1; index >= 0 && index >= passwordIndex - 5; index -= 1) {
     const candidate = inputs[index];
-    if (candidate && isTextualInputLike(candidate)) {
+    if (candidate && isTextualInputLike(candidate) && !isVerificationCodeInput(candidate)) {
       return candidate;
     }
   }
@@ -108,7 +126,12 @@ function findUsernameLike(
  * 只处理 event.target 对应的 form，所有查询严格限定在该 form 内（B3）。
  */
 export function shouldSkipForm(form: HTMLFormElement, submitter: HTMLElement | null): boolean {
-  const inputs = Array.from(form.querySelectorAll('input'));
+  return shouldSkipScope(form, submitter);
+}
+
+/** shouldSkipForm 的作用域泛化版本：form 或登录按钮所在容器均适用。 */
+function shouldSkipScope(scope: Element, submitter: HTMLElement | null): boolean {
+  const inputs = Array.from(scope.querySelectorAll('input'));
   const visible = inputs.filter(isVisibleLike);
   const passwordInputs = visible.filter((input) => input.type === 'password');
   if (passwordInputs.length !== 1) {
@@ -130,9 +153,9 @@ export function shouldSkipForm(form: HTMLFormElement, submitter: HTMLElement | n
   }
 
   const identityFields: string[] = [
-    form.id,
-    form.name,
-    form.getAttribute('action') ?? '',
+    scope.id,
+    scope.getAttribute('name') ?? '',
+    scope.getAttribute('action') ?? '',
   ];
   for (const input of inputs) {
     identityFields.push(input.name, input.id);
@@ -166,10 +189,22 @@ export function extractSaveCandidate(
   submitter: HTMLElement | null,
   context: SaveCandidateContext,
 ): SaveCandidate | null {
-  if (shouldSkipForm(form, submitter)) {
+  return extractSaveCandidateFromScope(form, submitter, context);
+}
+
+/**
+ * 从任意作用域（<form> 或 JS 登录按钮所在容器）提取保存候选。
+ * 复用与标准表单完全相同的跳过信号、字段启发式与明文边界。
+ */
+export function extractSaveCandidateFromScope(
+  scope: Element,
+  submitter: HTMLElement | null,
+  context: SaveCandidateContext,
+): SaveCandidate | null {
+  if (shouldSkipScope(scope, submitter)) {
     return null;
   }
-  const visible = Array.from(form.querySelectorAll('input')).filter(isVisibleLike);
+  const visible = Array.from(scope.querySelectorAll('input')).filter(isVisibleLike);
   const passwordInput = visible.find((input) => input.type === 'password');
   if (!passwordInput) {
     return null;
@@ -189,7 +224,7 @@ export function extractSaveCandidate(
   }
   const registrable = registrableDomain(domain) || domain;
   return {
-    form,
+    form: scope,
     passwordInput,
     usernameInput,
     username,
