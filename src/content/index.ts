@@ -60,6 +60,8 @@ export class ContentController {
   });
   private lastFilled: LastFilledRecord | null = null;
   private fillSuppressTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 一个 content 实例只查询一次待保存项，避免 pageshow/MutationObserver 重复提示。 */
+  private queriedPending = false;
 
   /** 定位页面上的密码框及其相邻用户名框。 */
   detectForms(): void {
@@ -120,6 +122,11 @@ export class ContentController {
     this.overlays.push(overlay);
 
     const status = await this.request<VaultStatus>(MESSAGE_TYPES.VAULT_STATUS);
+    // B7 竞态守卫：异步链期间保存浮层可能已由 QUERY 命中而出现；此后面板一律不再露出。
+    if (!this.canShowFillPanel()) {
+      overlay.hide();
+      return;
+    }
     if (!status?.unlocked) {
       overlay.showMessage('请先解锁本地密码保险箱，再使用填充功能。');
       return;
@@ -133,6 +140,10 @@ export class ContentController {
     const matched = await this.request<{ entries: EntrySummary[] }>(MESSAGE_TYPES.MATCH_ENTRIES, {
       url: window.location.href,
     });
+    if (!this.canShowFillPanel()) {
+      overlay.hide();
+      return;
+    }
     const entries = matched?.entries ?? [];
 
     if (this.settings.autoFillEnabled && entries.length === 1) {
@@ -211,10 +222,13 @@ export class ContentController {
     // 捕获阶段监听：先于页面自身提交处理器，preventDefault 不影响事件派发（D1）。
     document.addEventListener('submit', (event) => this.handleSubmit(event), true);
     window.addEventListener('pagehide', () => {
+      // 只让在途异步与浮层失效；绝不 DECIDE、绝不删除 background 中的 pending，
+      // 否则整页跳转后新页面就无法恢复未确认的保存提示（本 Bug 的修复点）。
       this.savePrompt.dismiss();
       this.clearLastFilled();
     });
     this.detectForms();
+    void this.queryPending();
     this.observer = new MutationObserver((records) => {
       const onlyOwnNodes = records.every((record) =>
         Array.from(record.addedNodes).every(
@@ -264,7 +278,30 @@ export class ContentController {
       return;
     }
     this.hideAllFillOverlays();
-    void this.savePrompt.handleSubmit(candidate);
+    void this.savePrompt.stageAndPrompt(candidate);
+  }
+
+  /**
+   * 新页面启动时查询 background 的待保存项（例如登录提交后发生了整页跳转）。
+   * 命中后由 SavePromptController 复用 B7 互斥链弹窗；未命中则静默。
+   */
+  private async queryPending(): Promise<void> {
+    if (this.queriedPending) {
+      return;
+    }
+    this.queriedPending = true;
+    const anchor = this.inputs.find(isVisible) ?? null;
+    const requester = <T>(type: MessageType, payload?: unknown): Promise<T | null> =>
+      this.request<T>(type, payload);
+    await this.savePrompt.queryAndPrompt(requester, anchor);
+  }
+
+  /**
+   * B7：保存提示处于 resolving/showing/saving 任一阶段时，填充面板不得出现。
+   * injectTrigger 的每个 await 之后都要复核，避免晚到的候选响应重新露出面板。
+   */
+  private canShowFillPanel(): boolean {
+    return !this.savePrompt.busy;
   }
 
   /** 只隐藏填充浮层的面板，不 destroy，避免破坏 detectForms 的 WeakSet 状态（B7）。 */

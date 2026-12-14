@@ -252,6 +252,19 @@ export class VaultManager {
     return this.sessionKey !== null && this.cache !== null;
   }
 
+  /**
+   * 用当前 sessionKey 与全新 IV 加密暂存密码。
+   * 仅做内存加密，不触碰持久化队列与存储键。
+   */
+  async sealForPending(plain: string): Promise<EncryptedPayload> {
+    return encrypt(plain, this.requireKey());
+  }
+
+  /** 解密暂存密码；密钥已轮换或锁定时抛 LOCKED。 */
+  async unsealForPending(payload: EncryptedPayload): Promise<string> {
+    return decrypt(payload, this.requireKey());
+  }
+
   /** 首次设置主密码：生成盐、派生密钥、加密空保险箱并落盘。 */
   async setupMasterPassword(password: string): Promise<void> {
     if (await this.isInitialized()) {

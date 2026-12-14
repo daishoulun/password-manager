@@ -8,7 +8,13 @@ import type {
   VaultEntry,
   VaultStatus,
 } from './types';
-import type { EntrySummary } from './types';
+import type {
+  EntrySummary,
+  PendingDecision,
+  PendingSaveView,
+  PendingMode,
+  StageResult,
+} from './types';
 
 /** 统一请求信封。 */
 export interface VaultMessage {
@@ -40,6 +46,21 @@ export interface MessagePayloadMap {
   [MESSAGE_TYPES.CHANGE_MASTER_PASSWORD]: { oldPassword: string; newPassword: string };
   [MESSAGE_TYPES.EXPORT_BACKUP]: undefined;
   [MESSAGE_TYPES.IMPORT_BACKUP]: { backup: BackupFile; password: string };
+  [MESSAGE_TYPES.STAGE_PENDING]: {
+    url: string;
+    domain: string;
+    registrable: string;
+    siteName: string;
+    username: string;
+    /** 全项目唯一一次含明文密码的扩展内 IPC；background 收到后立即加密。 */
+    password: string;
+    maskedLength: number;
+    mode: PendingMode;
+    updateTargetId?: string;
+    existingSiteName?: string;
+  };
+  [MESSAGE_TYPES.QUERY_PENDING]: { url: string };
+  [MESSAGE_TYPES.DECIDE_PENDING]: { pendingId: string; decision: PendingDecision };
 }
 
 export interface MessageDataMap {
@@ -58,6 +79,9 @@ export interface MessageDataMap {
   [MESSAGE_TYPES.CHANGE_MASTER_PASSWORD]: { ok: true };
   [MESSAGE_TYPES.EXPORT_BACKUP]: { backup: BackupFile };
   [MESSAGE_TYPES.IMPORT_BACKUP]: { imported: number };
+  [MESSAGE_TYPES.STAGE_PENDING]: StageResult;
+  [MESSAGE_TYPES.QUERY_PENDING]: { pending: PendingSaveView | null };
+  [MESSAGE_TYPES.DECIDE_PENDING]: { ok: true };
 }
 
 const VALID_TYPES = new Set<string>(Object.values(MESSAGE_TYPES));

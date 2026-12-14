@@ -5,6 +5,7 @@ import {
   type PortLike,
   type RuntimeLike,
   type StorageAreaLike,
+  type TabsLike,
 } from '@/core/browser';
 
 type MessageListener = (
@@ -24,6 +25,7 @@ export class MockBrowserEnvironment {
   private readonly messageListeners: MessageListener[] = [];
   private readonly alarmListeners: AlarmListener[] = [];
   private readonly connectListeners: Array<(port: PortLike) => void> = [];
+  private readonly tabRemovedListeners: Array<(tabId: number) => void> = [];
 
   readonly adapter: BrowserAdapter;
 
@@ -68,7 +70,7 @@ export class MockBrowserEnvironment {
           }
         };
         for (const listener of [...this.messageListeners]) {
-          const result = listener(message, { id: 'mock' }, respondOnce);
+          const result = listener(message, { id: 'mock', tab: { id: 7 } }, respondOnce);
           if (result && typeof (result as Promise<unknown>).then === 'function') {
             void (result as Promise<unknown>).then(respondOnce, () =>
               respondOnce({ ok: false, errorCode: 'UNKNOWN_ERROR' }),
@@ -118,10 +120,19 @@ export class MockBrowserEnvironment {
       },
     };
 
+    const tabs: TabsLike = {
+      onRemoved: {
+        addListener: (listener) => {
+          this.tabRemovedListeners.push(listener);
+        },
+      },
+    };
+
     this.adapter = {
       storageLocal: storage,
       runtime,
       alarms,
+      tabs,
       action: {
         setBadgeText: (_info, callback) => {
           callback?.();
@@ -136,11 +147,17 @@ export class MockBrowserEnvironment {
     this.alarmListeners.forEach((listener) => listener({ name }));
   }
 
-  /** 直接向已注册的消息处理器投递请求并返回响应。 */
-  async dispatch(message: unknown): Promise<unknown> {
+  /** 模拟标签页关闭，触发所有 onRemoved 监听。 */
+  fireTabRemoved(tabId: number): void {
+    this.tabRemovedListeners.forEach((listener) => listener(tabId));
+  }
+
+  /** 直接向已注册的消息处理器投递请求并返回响应；senderOverride 可注入 tabId。 */
+  async dispatch(message: unknown, senderOverride?: unknown): Promise<unknown> {
+    const sender = senderOverride ?? { id: 'mock', tab: { id: 7 } };
     let response: unknown = { ok: false, errorCode: 'UNKNOWN_ERROR' };
     for (const listener of [...this.messageListeners]) {
-      const result = await listener(message, { id: 'mock' }, (value) => {
+      const result = await listener(message, sender, (value) => {
         response = value;
       });
       if (result && typeof result === 'object') {
@@ -154,6 +171,7 @@ export class MockBrowserEnvironment {
     this.store.clear();
     this.createdAlarms.length = 0;
     this.clearedAlarms.length = 0;
+    this.tabRemovedListeners.length = 0;
   }
 }
 

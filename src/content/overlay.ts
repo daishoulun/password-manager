@@ -143,7 +143,8 @@ export class SaveOverlay {
   readonly host: HTMLElement;
   private readonly root: ShadowRoot;
   private readonly panel: HTMLDivElement;
-  private readonly anchor: HTMLInputElement;
+  /** 跳转后的成功页常常没有密码框；此时为 null，面板固定在视口上方居中。 */
+  private readonly anchor: HTMLInputElement | null;
   private handlers: SaveOverlayHandlers = {
     onSave: () => undefined,
     onIgnore: () => undefined,
@@ -154,7 +155,7 @@ export class SaveOverlay {
   private externalListener: ((event: Event) => void) | null = null;
   private closed = false;
 
-  constructor(anchor: HTMLInputElement) {
+  constructor(anchor: HTMLInputElement | null) {
     this.anchor = anchor;
     this.host = document.createElement('pv-save-overlay');
     this.host.setAttribute('data-pv-overlay', 'true');
@@ -197,8 +198,13 @@ export class SaveOverlay {
     }, 0);
   }
 
-  /** 与既有 FillOverlay 一致的锚定算法：面板置于密码框下方，越界时翻到上方。 */
+  /** 有密码框时沿用 FillOverlay 锚定算法；无锚点时固定视口上方居中。 */
   updatePosition(): void {
+    if (!this.anchor) {
+      this.panel.style.left = 'calc(50% - 140px)';
+      this.panel.style.top = '24px';
+      return;
+    }
     const rect = this.anchor.getBoundingClientRect();
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;

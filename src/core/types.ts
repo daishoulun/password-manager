@@ -88,3 +88,47 @@ export interface VaultStatus {
   initialized: boolean;
   unlocked: boolean;
 }
+
+/** 待保存项的模式：新增或更新既有条目。 */
+export type PendingMode = 'create' | 'update';
+
+/** 待保存项状态机；仅 pending 可被查询与消费。 */
+export type PendingStatus = 'pending' | 'confirmed' | 'ignored';
+
+/** 用户决策；save/update 仅为语义提示，实际写入模式以 pending.mode 为准。 */
+export type PendingDecision = 'save' | 'update' | 'ignore';
+
+/**
+ * background 内存中的待保存项。
+ * sealedPassword 为 AES-GCM 密文，本结构绝不持有明文密码。
+ */
+export interface PendingSave {
+  pendingId: string;
+  tabId: number;
+  domain: string;
+  registrable: string;
+  siteName: string;
+  username: string;
+  sealedPassword: EncryptedPayload;
+  maskedLength: number;
+  mode: PendingMode;
+  updateTargetId?: string;
+  existingSiteName?: string;
+  createdAt: number;
+  status: PendingStatus;
+}
+
+/** 待保存项的脱敏视图；可安全跨 IPC 传入页面，绝不含密码或密文。 */
+export interface PendingSaveView {
+  pendingId: string;
+  mode: PendingMode;
+  site: string;
+  username: string;
+  maskedLength: number;
+  existingSiteName?: string;
+}
+
+/** 暂存结果：成功仅返回句柄与脱敏视图；跳过不携带任何凭据信息。 */
+export type StageResult =
+  | { status: 'staged'; pendingId: string; view: PendingSaveView }
+  | { status: 'skipped'; reason: 'locked' | 'invalid' };

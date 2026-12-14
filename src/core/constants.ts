@@ -7,6 +7,16 @@ export const STORAGE_KEYS = {
   SETTINGS: 'pv.settings',
 } as const;
 
+/**
+ * 暂存保存流程专用消息类型分组。
+ * 同时并入 MESSAGE_TYPES，使 isVaultMessage 的 VALID_TYPES 自动覆盖。
+ */
+export const PENDING_MESSAGE_TYPES = {
+  STAGE: 'STAGE_PENDING',
+  QUERY: 'QUERY_PENDING',
+  DECIDE: 'DECIDE_PENDING',
+} as const;
+
 /** 消息类型枚举（UPPER_SNAKE_CASE）。 */
 export const MESSAGE_TYPES = {
   VAULT_STATUS: 'VAULT_STATUS',
@@ -24,6 +34,9 @@ export const MESSAGE_TYPES = {
   CHANGE_MASTER_PASSWORD: 'CHANGE_MASTER_PASSWORD',
   EXPORT_BACKUP: 'EXPORT_BACKUP',
   IMPORT_BACKUP: 'IMPORT_BACKUP',
+  STAGE_PENDING: PENDING_MESSAGE_TYPES.STAGE,
+  QUERY_PENDING: PENDING_MESSAGE_TYPES.QUERY,
+  DECIDE_PENDING: PENDING_MESSAGE_TYPES.DECIDE,
 } as const;
 
 export type MessageType = (typeof MESSAGE_TYPES)[keyof typeof MESSAGE_TYPES];
@@ -81,6 +94,8 @@ export const BACKUP_VERSION = 1;
 export const MIN_MASTER_PASSWORD_LENGTH = 8;
 export const AUTO_LOCK_ALARM = 'pv-auto-lock';
 export const KEEP_ALIVE_PORT = 'pv-keep-alive';
+/** 暂存待保存项的存活时长（5 分钟）；超时即惰性清理，fail-safe。 */
+export const PENDING_TTL_MS = 300_000;
 
 export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 5,

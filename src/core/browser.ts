@@ -52,12 +52,20 @@ export interface ActionLike {
   setBadgeText?(info: Record<string, unknown>, callback?: () => void): unknown;
 }
 
+/** 标签页关闭通知；不需要额外权限，宿主不支持时自动降级。 */
+export interface TabsLike {
+  onRemoved?: {
+    addListener(listener: (tabId: number) => void): void;
+  };
+}
+
 /** 可注入的宿主适配接口：真实环境与内存测试环境都实现它。 */
 export interface BrowserAdapter {
   storageLocal: StorageAreaLike;
   runtime: RuntimeLike;
   alarms: AlarmsLike;
   action?: ActionLike | null;
+  tabs?: TabsLike | null;
 }
 
 interface HostGlobal {
@@ -66,12 +74,14 @@ interface HostGlobal {
     runtime?: RuntimeLike;
     alarms?: AlarmsLike;
     action?: ActionLike;
+    tabs?: TabsLike;
   };
   browser?: {
     storage?: { local?: StorageAreaLike };
     runtime?: RuntimeLike;
     alarms?: AlarmsLike;
     action?: ActionLike;
+    tabs?: TabsLike;
   };
   navigator?: { userAgent?: string };
 }
@@ -92,6 +102,7 @@ function detectAdapter(): BrowserAdapter | null {
     runtime: root.runtime,
     alarms: root.alarms ?? noopAlarms,
     action: root.action ?? null,
+    tabs: root.tabs ?? null,
   };
 }
 
@@ -223,6 +234,15 @@ export const BrowserAPI = {
 
   onConnect(handler: (port: PortLike) => void): void {
     requireAdapter().runtime.onConnect?.addListener(handler);
+  },
+
+  /**
+   * 可选能力：标签页关闭时清理该 tab 的暂存项。
+   * 宿主不支持时静默降级到 TTL 清理，绝不抛错。
+   */
+  tabsOnRemoved(handler: (tabId: number) => void): void {
+    const current = resolveAdapter();
+    current?.tabs?.onRemoved?.addListener?.(handler);
   },
 
   /**

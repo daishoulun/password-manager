@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MESSAGE_TYPES, type MessageType } from '@/core/constants';
-import type { EntrySummary, VaultStatus } from '@/core/types';
+import { MESSAGE_TYPES, PENDING_MESSAGE_TYPES, type MessageType } from '@/core/constants';
+import type { EntrySummary, PendingSaveView, StageResult, VaultStatus } from '@/core/types';
 import {
   extractSaveCandidate,
   type LastFilledRecord,
@@ -15,6 +15,7 @@ import {
 } from '@/content/save-prompt';
 
 const PLACEHOLDER_PASSWORD = 'TEST_PLACEHOLDER_PWD_001';
+const TEST_PENDING_ID = 'TEST_PLACEHOLDER_PENDING_001';
 const UNLOCKED: VaultStatus = { initialized: true, unlocked: true };
 
 interface RequestCall {
@@ -105,10 +106,15 @@ interface Harness {
   mutualCallCount: number;
 }
 
+interface HarnessOptions {
+  writableError?: boolean;
+  statusGate?: Promise<VaultStatus>;
+}
+
 function createHarness(
   status: VaultStatus = UNLOCKED,
   entries: EntrySummary[] = [],
-  options: { writableError?: boolean; statusGate?: Promise<VaultStatus> } = {},
+  options: HarnessOptions = {},
 ): Harness {
   const calls: RequestCall[] = [];
   const request: VaultRequester = (async (type: MessageType, payload?: unknown) => {
@@ -119,11 +125,30 @@ function createHarness(
     if (type === MESSAGE_TYPES.MATCH_ENTRIES) {
       return { entries };
     }
-    if (type === MESSAGE_TYPES.CREATE_ENTRY || type === MESSAGE_TYPES.UPDATE_ENTRY) {
+    if (type === PENDING_MESSAGE_TYPES.STAGE) {
+      const body = payload as Record<string, unknown>;
+      const view: PendingSaveView = {
+        pendingId: TEST_PENDING_ID,
+        mode: body.mode === 'update' ? 'update' : 'create',
+        site: String(body.registrable ?? ''),
+        username: String(body.username ?? ''),
+        maskedLength: Number(body.maskedLength ?? 0),
+        ...(body.existingSiteName ? { existingSiteName: String(body.existingSiteName) } : {}),
+      };
+      const result: StageResult = { status: 'staged', pendingId: TEST_PENDING_ID, view };
+      return result;
+    }
+    if (type === PENDING_MESSAGE_TYPES.DECIDE) {
       if (options.writableError) {
         throw new Error('TEST_PLACEHOLDER_WRITE_ERROR');
       }
-      return { entry: {} };
+      return { ok: true };
+    }
+    if (type === PENDING_MESSAGE_TYPES.QUERY) {
+      return { pending: null };
+    }
+    if (type === MESSAGE_TYPES.CREATE_ENTRY || type === MESSAGE_TYPES.UPDATE_ENTRY) {
+      throw new Error('TEST_PLACEHOLDER_LEGACY_WRITE_MUST_NOT_BE_CALLED');
     }
     return null;
   }) as VaultRequester;
@@ -154,34 +179,47 @@ function createHarness(
   };
 }
 
-describe('SavePromptController 编排层', () => {
+function findDecide(harness: Harness): RequestCall | undefined {
+  return harness.calls.find((call) => call.type === PENDING_MESSAGE_TYPES.DECIDE);
+}
+
+describe('SavePromptController 编排层（暂存-消费）', () => {
   beforeEach(() => {
     document.body.innerHTML = '';
   });
 
-  it('流程一：新增候选 → 浮层只见掩码长度 → 保存走 CREATE_ENTRY', async () => {
+  it('流程一：新增候选 → 仅 STAGE 含明文 → 浮层只见掩码 → DECIDE 不含密码', async () => {
     const harness = createHarness();
     await harness.controller.handleSubmit(createCandidate());
     expect(harness.overlay.view?.mode).toBe('create');
     expect(harness.overlay.view?.maskedLength).toBe(PLACEHOLDER_PASSWORD.length);
     expect(JSON.stringify(harness.overlay.view)).not.toContain(PLACEHOLDER_PASSWORD);
 
-    harness.overlay.clickSave();
-    await vi.waitFor(() => expect(harness.calls.some((c) => c.type === MESSAGE_TYPES.CREATE_ENTRY)).toBe(true));
-    const createCall = harness.calls.find((c) => c.type === MESSAGE_TYPES.CREATE_ENTRY);
-    const entry = (createCall?.payload as { entry: Record<string, string> }).entry;
-    expect(entry).toMatchObject({
+    const stageCall = harness.calls.find((call) => call.type === PENDING_MESSAGE_TYPES.STAGE);
+    expect(stageCall?.payload).toMatchObject({
       domain: 'www.example.com',
+      registrable: 'example.com',
+      siteName: 'Example Login',
       username: 'alice',
       password: PLACEHOLDER_PASSWORD,
-      notes: '',
+      maskedLength: PLACEHOLDER_PASSWORD.length,
+      mode: 'create',
     });
-    expect(entry.siteName).toBe('Example Login');
-    expect(harness.calls.some((c) => c.type === MESSAGE_TYPES.UPDATE_ENTRY)).toBe(false);
+    expect(harness.calls.filter((call) => JSON.stringify(call.payload ?? '').includes(PLACEHOLDER_PASSWORD))).toHaveLength(1);
+
+    harness.overlay.clickSave();
+    await vi.waitFor(() => expect(findDecide(harness)).toBeDefined());
+    expect(findDecide(harness)?.payload).toEqual({
+      pendingId: TEST_PENDING_ID,
+      decision: 'save',
+    });
+    expect(JSON.stringify(findDecide(harness)?.payload)).not.toContain(PLACEHOLDER_PASSWORD);
+    expect(harness.calls.some((call) => call.type === MESSAGE_TYPES.CREATE_ENTRY)).toBe(false);
     expect((harness.controller as unknown as { candidate: SaveCandidate | null }).candidate).toBeNull();
+    expect((harness.controller as unknown as { pendingId: string }).pendingId).toBe('');
   });
 
-  it('流程二：同域同用户名（忽略大小写）→ 更新态 → 只 patch password', async () => {
+  it('流程二：同域同用户名（忽略大小写）→ 更新态 → STAGE 带目标，DECIDE 只传句柄', async () => {
     const harness = createHarness(UNLOCKED, [
       summary('e1', 'example.com', 'ALICE', '2026-01-01T00:00:00.000Z'),
     ]);
@@ -189,18 +227,24 @@ describe('SavePromptController 编排层', () => {
     expect(harness.overlay.view?.mode).toBe('update');
     expect(harness.overlay.view?.existingSiteName).toBe('Example');
 
-    harness.overlay.clickSave();
-    await vi.waitFor(() => expect(harness.calls.some((c) => c.type === MESSAGE_TYPES.UPDATE_ENTRY)).toBe(true));
-    const updateCall = harness.calls.find((c) => c.type === MESSAGE_TYPES.UPDATE_ENTRY);
-    expect(updateCall?.payload).toEqual({
-      id: 'e1',
-      patch: { password: PLACEHOLDER_PASSWORD },
+    const stageCall = harness.calls.find((call) => call.type === PENDING_MESSAGE_TYPES.STAGE);
+    expect(stageCall?.payload).toMatchObject({
+      mode: 'update',
+      updateTargetId: 'e1',
+      existingSiteName: 'Example',
     });
-    expect(harness.calls.some((c) => c.type === MESSAGE_TYPES.CREATE_ENTRY)).toBe(false);
+
+    harness.overlay.clickSave();
+    await vi.waitFor(() => expect(findDecide(harness)).toBeDefined());
+    expect(findDecide(harness)?.payload).toEqual({
+      pendingId: TEST_PENDING_ID,
+      decision: 'update',
+    });
+    expect(harness.calls.some((call) => call.type === MESSAGE_TYPES.UPDATE_ENTRY)).toBe(false);
     expect((harness.controller as unknown as { candidate: SaveCandidate | null }).candidate).toBeNull();
   });
 
-  it('流程三 A：未解锁 / 未初始化静默跳过，无浮层无写消息', async () => {
+  it('流程三 A：未解锁 / 未初始化静默跳过，无浮层无暂存无写消息', async () => {
     for (const status of [
       { initialized: true, unlocked: false },
       { initialized: false, unlocked: false },
@@ -208,17 +252,22 @@ describe('SavePromptController 编排层', () => {
       const harness = createHarness(status);
       await harness.controller.handleSubmit(createCandidate());
       expect(harness.overlayCount).toBe(0);
-      expect(harness.calls.map((c) => c.type)).toEqual([MESSAGE_TYPES.VAULT_STATUS]);
+      expect(harness.calls.map((call) => call.type)).toEqual([MESSAGE_TYPES.VAULT_STATUS]);
       expect((harness.controller as unknown as { candidate: SaveCandidate | null }).candidate).toBeNull();
     }
   });
 
-  it('流程三 B：忽略后写入内存键，终态清空明文', async () => {
+  it('流程三 B：忽略走 DECIDE(ignore) 并写入内存键，终态清空明文', async () => {
     const harness = createHarness();
     await harness.controller.handleSubmit(createCandidate());
     harness.overlay.clickIgnore();
+    await vi.waitFor(() => expect(findDecide(harness)).toBeDefined());
+    expect(findDecide(harness)?.payload).toEqual({
+      pendingId: TEST_PENDING_ID,
+      decision: 'ignore',
+    });
     expect(harness.controller.isIgnored('example.com', 'ALICE')).toBe(true);
-    expect(harness.calls.some((c) => c.type === MESSAGE_TYPES.CREATE_ENTRY)).toBe(false);
+    expect(harness.calls.some((call) => call.type === MESSAGE_TYPES.CREATE_ENTRY)).toBe(false);
     expect((harness.controller as unknown as { candidate: SaveCandidate | null }).candidate).toBeNull();
   });
 
@@ -239,7 +288,7 @@ describe('SavePromptController 编排层', () => {
     expect(harness.overlayCount).toBe(1);
   });
 
-  it('B9：pagehide  dismiss 后迟到的异步响应不再渲染浮层', async () => {
+  it('B9：pagehide dismiss 后迟到的异步响应不再暂存、不渲染浮层', async () => {
     let releaseStatus: ((status: VaultStatus) => void) | null = null;
     const statusGate = new Promise<VaultStatus>((resolve) => {
       releaseStatus = resolve;
@@ -250,7 +299,7 @@ describe('SavePromptController 编排层', () => {
     (releaseStatus as unknown as (status: VaultStatus) => void)(UNLOCKED);
     await pending;
     expect(harness.overlayCount).toBe(0);
-    expect(harness.calls.map((c) => c.type)).toEqual([MESSAGE_TYPES.VAULT_STATUS]);
+    expect(harness.calls.map((call) => call.type)).toEqual([MESSAGE_TYPES.VAULT_STATUS]);
     expect((harness.controller as unknown as { candidate: SaveCandidate | null }).candidate).toBeNull();
   });
 
@@ -264,7 +313,7 @@ describe('SavePromptController 编排层', () => {
     expect(harness.overlay.dismissCount).toBe(dismissCount);
   });
 
-  it('写消息失败也同步清理明文，不抛出异常', async () => {
+  it('DECIDE 失败也同步清理明文与句柄，不抛出异常', async () => {
     const harness = createHarness(UNLOCKED, [], { writableError: true });
     await harness.controller.handleSubmit(createCandidate());
     harness.overlay.clickSave();
@@ -272,6 +321,23 @@ describe('SavePromptController 编排层', () => {
       expect((harness.controller as unknown as { candidate: SaveCandidate | null }).candidate).toBeNull();
     });
     expect(harness.overlay.dismissCount).toBeGreaterThan(0);
+    expect((harness.controller as unknown as { pendingId: string }).pendingId).toBe('');
+  });
+
+  it('新页面 showPending 复用浮层通道，anchor 可为空且 DECIDE 不含密码', async () => {
+    const harness = createHarness();
+    const view: PendingSaveView = {
+      pendingId: TEST_PENDING_ID,
+      mode: 'create',
+      site: 'example.com',
+      username: 'alice',
+      maskedLength: PLACEHOLDER_PASSWORD.length,
+    };
+    harness.controller.showPending(view, TEST_PENDING_ID, null);
+    expect(harness.overlay.view).toEqual(view);
+    harness.overlay.clickSave();
+    await vi.waitFor(() => expect(findDecide(harness)).toBeDefined());
+    expect(JSON.stringify(findDecide(harness)?.payload)).not.toContain(PLACEHOLDER_PASSWORD);
   });
 
   it('B5：最近填充记录指纹以字符串形式保存，不含明文', () => {
